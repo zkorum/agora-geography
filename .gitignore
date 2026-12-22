@@ -1,0 +1,4 @@
+*.parquet
+*.ndjson
+*.ndjson.gz
+geography-*.json
