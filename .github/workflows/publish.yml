@@ -1,0 +1,50 @@
+name: Publish geography
+
+on:
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: Full lowercase directory SHA-256
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency: geography-${{ inputs.edition }}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify and publish the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EDITION: ${{ inputs.edition }}
+        run: |
+          set -euo pipefail
+          [[ "$EDITION" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          tag="geography-$EDITION"
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          draft() {
+            gh api --paginate "$releases" | jq -ces --arg tag "$tag" '
+              add | map(select(.tag_name == $tag)) |
+              if length == 1 and .[0].draft and
+                 (.[0].assets | map(.name) | sort) == [$tag + ".json", $tag + ".ndjson.gz"]
+              then .[0] | {id, updated_at, assets: [.assets[] | {id, name, updated_at, digest}]}
+              else error("Expected one draft with exactly the two edition assets") end'
+          }
+          before=$(draft)
+          for ext in json ndjson.gz; do
+            asset=$(jq -r --arg name "$tag.$ext" '.assets[] | select(.name == $name) | .id' <<< "$before")
+            gh api -H 'Accept: application/octet-stream' "$releases/assets/$asset" > "$tag.$ext"
+          done
+          python3 verify.py "$EDITION"
+          [[ "$(draft)" == "$before" ]] || exit 1
+          id=$(jq -r .id <<< "$before")
+          gh api --method PATCH "$releases/$id" -F draft=false --jq .html_url
